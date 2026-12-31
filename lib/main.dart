@@ -5,6 +5,7 @@ import 'package:just_audio_background/just_audio_background.dart';
 // import 'package:localyt_music/screens/test_download_screen.dart';
 import 'package:localyt_music/screens/main_screen.dart';
 import 'package:localyt_music/services/artwork_cache.dart';
+import 'package:localyt_music/services/fine_volume_controller.dart';
 import 'package:localyt_music/services/play_history_service.dart';
 import 'package:localyt_music/theme/app_theme.dart';
 import 'package:localyt_music/theme/theme_controller.dart';
@@ -22,6 +23,7 @@ Future<void> main() async {
   await Future.wait([
     ThemeController.instance.load(),
     PlayHistoryService.instance.load(),
+    FineVolumeController.instance.load(),
     ArtworkCache.instance.init(),
   ]);
 

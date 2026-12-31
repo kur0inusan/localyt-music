@@ -13,6 +13,7 @@ import 'package:localyt_music/utils/display_title.dart';
 import 'package:localyt_music/utils/format.dart';
 import 'package:localyt_music/widgets/app_buttons.dart';
 import 'package:localyt_music/widgets/artwork.dart';
+import 'package:localyt_music/widgets/fine_volume_sheet.dart';
 import 'package:localyt_music/widgets/glass_surface.dart';
 import 'package:localyt_music/widgets/marquee_text.dart';
 import 'package:localyt_music/widgets/song_row.dart';
@@ -409,7 +410,7 @@ class _TopBar extends StatelessWidget {
                 style: TextStyle(fontSize: 13, color: palette.textMuted),
               ),
             ),
-            const SizedBox(width: 48),
+            const FineVolumeButton(),
           ],
         ),
       ),

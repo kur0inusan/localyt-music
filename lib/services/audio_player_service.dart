@@ -6,6 +6,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:localyt_music/models/song.dart';
 import 'package:localyt_music/services/artwork_cache.dart';
+import 'package:localyt_music/services/fine_volume_controller.dart';
 import 'package:localyt_music/services/play_history_service.dart';
 
 /// アプリ全体で共有する単一の [AudioPlayer] を保持するサービス。
@@ -14,6 +15,13 @@ import 'package:localyt_music/services/play_history_service.dart';
 /// 画面をまたいでバックグラウンド再生を継続できるようシングルトンとして扱う。
 class AudioPlayerService {
   AudioPlayerService._internal() {
+    _applyFineVolume();
+    FineVolumeController.instance.addListener(_applyFineVolume);
+    // just_audio は通知音などの割り込みが終わると、下げていなくても音量を
+    // 2倍にするので、微調整の値を超えたら戻す
+    player.volumeStream.listen((volume) {
+      if (volume > FineVolumeController.instance.gain) _applyFineVolume();
+    });
     player.processingStateStream.listen((state) {
       if (state == ProcessingState.completed) {
         player.pause();
@@ -173,6 +181,10 @@ class AudioPlayerService {
     if (index == null || song == null) return;
     _lastResumeSave = DateTime.now();
     PlayHistoryService.instance.saveResumePoint(song, index, player.position);
+  }
+
+  void _applyFineVolume() {
+    unawaited(player.setVolume(FineVolumeController.instance.gain));
   }
 
   Future<void> playPause() async {
