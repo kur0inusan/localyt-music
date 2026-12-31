@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:localyt_music/models/song.dart';
 import 'package:localyt_music/screens/playlist_edit_screen.dart';
+import 'package:localyt_music/screens/selection_edit_screen.dart';
 import 'package:localyt_music/screens/song_player_screen.dart';
 import 'package:localyt_music/services/audio_player_service.dart';
 import 'package:localyt_music/services/file_service.dart';
@@ -33,7 +34,15 @@ enum SongSortOrder {
 /// プレイリストの曲一覧。上部にジャケット・名前・シャッフル/再生/更新を置く。
 class PlaylistScreen extends StatefulWidget {
   final String playlistName;
-  const PlaylistScreen({super.key, required this.playlistName});
+
+  /// 保存済みの曲から選んだプレイリスト。更新の代わりに曲の選び直しを出す。
+  final bool isSelection;
+
+  const PlaylistScreen({
+    super.key,
+    required this.playlistName,
+    this.isSelection = false,
+  });
 
   @override
   State<PlaylistScreen> createState() => _PlaylistScreenState();
@@ -224,12 +233,26 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     }
   }
 
+  /// セレクトの曲を選び直す。
+  Future<void> _editSelection() async {
+    final bool? saved = await Navigator.of(context, rootNavigator: true)
+        .push<bool>(
+          MaterialPageRoute(
+            builder: (context) =>
+                SelectionEditScreen(playlistName: widget.playlistName),
+          ),
+        );
+    if (saved == true && mounted) await _loadPlaylistSongs();
+  }
+
   Future<void> _openEdit() async {
     final Object? result = await Navigator.of(context, rootNavigator: true)
         .push(
           MaterialPageRoute(
-            builder: (context) =>
-                PlaylistEditScreen(playlistName: widget.playlistName),
+            builder: (context) => PlaylistEditScreen(
+              playlistName: widget.playlistName,
+              isSelection: widget.isSelection,
+            ),
           ),
         );
     if (!mounted) return;
@@ -414,21 +437,28 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                 onPressed: canPlay ? _playInOrder : null,
               ),
               const SizedBox(width: 16),
-              OutlineIconButton(
-                icon: Symbols.sync_rounded,
-                tooltip: _isUpdating ? '更新中' : '新しい曲を取得',
-                onPressed: _isUpdating ? null : _updatePlaylist,
-                child: _isUpdating
-                    ? SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.5,
-                          value: _updateProgress > 0 ? _updateProgress : null,
-                        ),
-                      )
-                    : null,
-              ),
+              if (widget.isSelection)
+                OutlineIconButton(
+                  icon: Symbols.playlist_add_rounded,
+                  tooltip: '曲を選ぶ',
+                  onPressed: _editSelection,
+                )
+              else
+                OutlineIconButton(
+                  icon: Symbols.sync_rounded,
+                  tooltip: _isUpdating ? '更新中' : '新しい曲を取得',
+                  onPressed: _isUpdating ? null : _updatePlaylist,
+                  child: _isUpdating
+                      ? SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.5,
+                            value: _updateProgress > 0 ? _updateProgress : null,
+                          ),
+                        )
+                      : null,
+                ),
             ],
           ),
         ],

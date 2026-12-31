@@ -6,6 +6,7 @@ import 'package:localyt_music/services/file_service.dart';
 import 'package:localyt_music/services/library_events.dart';
 import 'package:localyt_music/screens/playlist_screen.dart';
 import 'package:localyt_music/screens/add_playlist_screen.dart';
+import 'package:localyt_music/screens/selection_edit_screen.dart';
 import 'package:localyt_music/theme/app_palette.dart';
 import 'package:localyt_music/widgets/artwork.dart';
 
@@ -102,11 +103,20 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
     ).push(MaterialPageRoute(builder: (context) => const AddPlaylistScreen()));
   }
 
+  void _openCreateSelection() {
+    Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute(builder: (context) => const SelectionEditScreen()),
+    );
+  }
+
   void _openPlaylist(Playlist playlist) {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => PlaylistScreen(playlistName: playlist.name),
+        builder: (context) => PlaylistScreen(
+          playlistName: playlist.name,
+          isSelection: playlist.isSelection,
+        ),
       ),
     );
   }
@@ -137,10 +147,20 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                       ),
                     ),
                   ),
-                  IconButton(
+                  PopupMenuButton<VoidCallback>(
                     tooltip: 'プレイリストを追加',
                     icon: const Icon(Symbols.add_rounded),
-                    onPressed: _openAddPlaylist,
+                    onSelected: (open) => open(),
+                    itemBuilder: (context) => [
+                      PopupMenuItem(
+                        value: _openAddPlaylist,
+                        child: const Text('YouTubeからダウンロード'),
+                      ),
+                      PopupMenuItem(
+                        value: _openCreateSelection,
+                        child: const Text('保存済みの曲から作成'),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -236,7 +256,9 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                           ),
                           const SizedBox(height: 3),
                           Text(
-                            '${playlist.songs}曲',
+                            playlist.isSelection
+                                ? 'セレクト · ${playlist.songs}曲'
+                                : '${playlist.songs}曲',
                             style: AppFonts.monoStyle(color: palette.textMuted),
                           ),
                         ],

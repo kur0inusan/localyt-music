@@ -91,7 +91,10 @@ class _HomeScreenState extends State<HomeScreen> {
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => PlaylistScreen(playlistName: playlist.name),
+        builder: (context) => PlaylistScreen(
+          playlistName: playlist.name,
+          isSelection: playlist.isSelection,
+        ),
       ),
     );
   }

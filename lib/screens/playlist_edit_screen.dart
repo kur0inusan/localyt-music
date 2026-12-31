@@ -5,12 +5,20 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:localyt_music/services/file_service.dart';
 import 'package:localyt_music/services/library_events.dart';
 import 'package:localyt_music/services/yt_dl_service.dart';
+import 'package:localyt_music/utils/playlist_name.dart';
 import 'package:localyt_music/widgets/storage_permission_dialog.dart';
 
 class PlaylistEditScreen extends StatefulWidget {
   final String playlistName;
 
-  const PlaylistEditScreen({super.key, required this.playlistName});
+  /// 保存済みの曲から選んだプレイリスト。URLや曲の取得は出さない。
+  final bool isSelection;
+
+  const PlaylistEditScreen({
+    super.key,
+    required this.playlistName,
+    this.isSelection = false,
+  });
 
   @override
   State<PlaylistEditScreen> createState() => _PlaylistEditScreenState();
@@ -90,21 +98,6 @@ class _PlaylistEditScreenState extends State<PlaylistEditScreen> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  String? _validatePlaylistName(String? value) {
-    final String name = value?.trim() ?? '';
-    if (name.isEmpty) {
-      return 'プレイリスト名を入力してください';
-    }
-    final invalidChars = RegExp(r'[\\/:*?"<>|]');
-    if (invalidChars.hasMatch(name)) {
-      return '名前にこれらの文字は使用できません: \\ / : * ? " < > |';
-    }
-    if (name.length > 30) {
-      return '30文字以内にしてください';
-    }
-    return null;
-  }
-
   Future<void> _renamePlaylist() async {
     if (!_formKey.currentState!.validate() || _isSaving) return;
 
@@ -147,7 +140,12 @@ class _PlaylistEditScreenState extends State<PlaylistEditScreen> {
       builder: (context) {
         return AlertDialog(
           title: const Text('プレイリストを削除しますか？'),
-          content: Text('「${widget.playlistName}」の保存済みファイルも削除されます。'),
+          content: Text(
+            widget.isSelection
+                ? '「${widget.playlistName}」を削除します。曲のファイルは元のプレイリストに残ります。'
+                : '「${widget.playlistName}」の保存済みファイルも削除されます。'
+                      'ここの曲を使っているセレクトからも曲が消えます。',
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
@@ -256,19 +254,20 @@ class _PlaylistEditScreenState extends State<PlaylistEditScreen> {
                         labelText: 'プレイリスト名',
                         prefixIcon: Icon(Symbols.folder_rounded),
                       ),
-                      validator: _validatePlaylistName,
+                      validator: validatePlaylistName,
                     ),
                     const SizedBox(height: 16),
-                    TextFormField(
-                      initialValue: _playlistUrl.isEmpty
-                          ? 'URL未保存'
-                          : _playlistUrl,
-                      enabled: false,
-                      decoration: const InputDecoration(
-                        labelText: 'プレイリストURL',
-                        prefixIcon: Icon(Symbols.link_rounded),
+                    if (!widget.isSelection)
+                      TextFormField(
+                        initialValue: _playlistUrl.isEmpty
+                            ? 'URL未保存'
+                            : _playlistUrl,
+                        enabled: false,
+                        decoration: const InputDecoration(
+                          labelText: 'プレイリストURL',
+                          prefixIcon: Icon(Symbols.link_rounded),
+                        ),
                       ),
-                    ),
                     const SizedBox(height: 28),
                     if (_isUpdating || _progress > 0.0) ...[
                       LinearProgressIndicator(value: _progress / 100.0),
@@ -293,12 +292,14 @@ class _PlaylistEditScreenState extends State<PlaylistEditScreen> {
                             ),
                       label: const Text('名前を変更'),
                     ),
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      onPressed: _isSaving ? null : _updatePlaylist,
-                      icon: const Icon(Symbols.sync_rounded),
-                      label: const Text('新しい曲を取得'),
-                    ),
+                    if (!widget.isSelection) ...[
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: _isSaving ? null : _updatePlaylist,
+                        icon: const Icon(Symbols.sync_rounded),
+                        label: const Text('新しい曲を取得'),
+                      ),
+                    ],
                     const SizedBox(height: 24),
                     OutlinedButton.icon(
                       onPressed: _isSaving ? null : _deletePlaylist,

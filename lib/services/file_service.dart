@@ -2,24 +2,33 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path/path.dart' as p; // pubspec.yamlに追加必要
 import 'package:localyt_music/models/song.dart';
 import 'package:localyt_music/models/playlist.dart';
+import 'package:localyt_music/services/selection_playlists.dart';
 import 'package:localyt_music/services/song_metadata_cache.dart';
 
 class PlaylistsManager {
   static const String storagePath =
       '/storage/emulated/0/Download/localyt_music';
+
+  /// 実際に読み書きする場所。テストでだけ差し替える。
+  @visibleForTesting
+  static String root = storagePath;
+
+  /// 保存済みの曲から選んで作るプレイリスト。
+  SelectionPlaylists get selections => SelectionPlaylists(root);
+
   static const String playlistUrlFileName = 'playlist_url.txt';
   static const String playlistOrderFileName = '.playlist_order.json';
 
   File _playlistUrlFile(String playlistName) =>
-      File(p.join(storagePath, playlistName, playlistUrlFileName));
+      File(p.join(root, playlistName, playlistUrlFileName));
 
-  File get _playlistOrderFile =>
-      File(p.join(storagePath, playlistOrderFileName));
+  File get _playlistOrderFile => File(p.join(root, playlistOrderFileName));
 
   Future<List<String>> _readPlaylistOrder() async {
     try {
@@ -41,7 +50,7 @@ class PlaylistsManager {
 
   /// プレイリスト名を、保存した並び順で返す。
   Future<List<String>> getPlaylistNames() async {
-    final Directory dir = Directory(storagePath);
+    final Directory dir = Directory(root);
     if (!await dir.exists()) return [];
     try {
       List<String> folderNames = dir
@@ -74,7 +83,7 @@ class PlaylistsManager {
   }
 
   Future<void> savePlaylistOrder(List<String> playlistNames) async {
-    final Directory dir = Directory(storagePath);
+    final Directory dir = Directory(root);
     if (!await dir.exists()) {
       throw const FileSystemException('プレイリストフォルダが見つかりません');
     }
@@ -189,7 +198,7 @@ class PlaylistsManager {
 
   Future<bool> playlistExists(String playlistName) async {
     if (playlistName.isEmpty) return false;
-    final Directory playlistDir = Directory(p.join(storagePath, playlistName));
+    final Directory playlistDir = Directory(p.join(root, playlistName));
     return playlistDir.exists();
   }
 
@@ -203,8 +212,8 @@ class PlaylistsManager {
   Future<void> renamePlaylist(String oldName, String newName) async {
     if (oldName.isEmpty || newName.isEmpty || oldName == newName) return;
 
-    final Directory oldDir = Directory(p.join(storagePath, oldName));
-    final Directory newDir = Directory(p.join(storagePath, newName));
+    final Directory oldDir = Directory(p.join(root, oldName));
+    final Directory newDir = Directory(p.join(root, newName));
     if (!await oldDir.exists()) {
       throw Exception('プレイリストフォルダが見つかりません');
     }
@@ -213,7 +222,17 @@ class PlaylistsManager {
     }
 
     await oldDir.rename(newDir.path);
-    PlaylistManager.forgetCachedSongs(oldName);
+    // このプレイリストの曲を参照しているセレクトの分も読み直す
+    PlaylistManager.forgetAllCachedSongs();
+    try {
+      await selections.replaceSource(oldName, newName);
+    } catch (e, stackTrace) {
+      developer.log(
+        'Failed to update selection playlists after rename',
+        error: e,
+        stackTrace: stackTrace,
+      );
+    }
 
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     final String? url = prefs.getString(oldName);
@@ -238,7 +257,7 @@ class PlaylistsManager {
   Future<void> deletePlaylist(String playlistName) async {
     if (playlistName.isEmpty) return;
 
-    final Directory playlistDir = Directory(p.join(storagePath, playlistName));
+    final Directory playlistDir = Directory(p.join(root, playlistName));
     if (await playlistDir.exists()) {
       // Android 11+ のスコープドストレージ(FUSE)では、ディレクトリ内の
       // メディアファイルを全て削除すると空ディレクトリが OS 側で自動的に
@@ -278,7 +297,7 @@ class PlaylistsManager {
         throw const FileSystemException('一部のファイルを削除できませんでした');
       }
     }
-    PlaylistManager.forgetCachedSongs(playlistName);
+    PlaylistManager.forgetAllCachedSongs();
     await deletePlaylistURL(playlistName);
     try {
       await _removePlaylistFromOrder(playlistName);
@@ -305,8 +324,7 @@ class PlaylistManager {
   static List<Song>? cachedSongs(String playlistName) =>
       _songsCache[playlistName];
 
-  static void forgetCachedSongs(String playlistName) =>
-      _songsCache.remove(playlistName);
+  static void forgetAllCachedSongs() => _songsCache.clear();
 
   String playlistName;
 
@@ -321,7 +339,7 @@ class PlaylistManager {
   /// ファイル名は yt-dlp の出力テンプレートで曲名になっている。
   Future<List<Song>> getSongsWithoutMetadata() async {
     final Directory playlistDir = Directory(
-      p.join(PlaylistsManager.storagePath, playlistName),
+      p.join(PlaylistsManager.root, playlistName),
     );
     if (!await playlistDir.exists()) return [];
     try {
@@ -330,7 +348,7 @@ class PlaylistManager {
         for (final File songFile in files.songs)
           Song(
             p.basenameWithoutExtension(songFile.path),
-            playlistName,
+            files.sourceOf(songFile) ?? playlistName,
             '',
             songFile.path,
             files.sidecarThumbnailOf(songFile),
@@ -347,13 +365,11 @@ class PlaylistManager {
   }
 
   Future<List<Song>> getPlaylistSongs(String playlistName) async {
-    const String storagePath = PlaylistsManager.storagePath;
-    final Directory dir = Directory(storagePath);
+    final String root = PlaylistsManager.root;
+    final Directory dir = Directory(root);
     if (!await dir.exists()) return [];
     try {
-      final Directory playlistDir = Directory(
-        p.join(storagePath, playlistName),
-      );
+      final Directory playlistDir = Directory(p.join(root, playlistName));
       if (!await playlistDir.exists()) return [];
       final _PlaylistFiles files = await _listFiles(playlistDir);
       final List<File> songFiles = files.songs;
@@ -397,7 +413,9 @@ class PlaylistManager {
         songs.add(
           Song(
             metadata?.title.isNotEmpty == true ? metadata!.title : songName,
-            metadata?.album.isNotEmpty == true ? metadata!.album : playlistName,
+            metadata?.album.isNotEmpty == true
+                ? metadata!.album
+                : files.sourceOf(songFile) ?? playlistName,
             metadata?.artist ?? '',
             songFile.path,
             files.sidecarThumbnailOf(songFile),
@@ -444,7 +462,35 @@ class PlaylistManager {
 
   /// フォルダの中を一度だけ一覧し、曲と、曲と同じ名前の画像を探す。
   /// 曲ごとに画像の有無を調べると、曲数×拡張子の数だけファイルを開くことになる。
+  /// セレクトなら、フォルダの中ではなく参照先の曲を選んだ順に返す。
   static Future<_PlaylistFiles> _listFiles(Directory playlistDir) async {
+    final SelectionPlaylists selections = PlaylistsManager().selections;
+    final String playlistName = p.basename(playlistDir.path);
+    if (!await selections.isSelection(playlistName)) {
+      return _listFolder(playlistDir);
+    }
+
+    final List<String> paths = await selections.readPaths(playlistName);
+    final Map<String, File> found = {};
+    final Set<String> others = {};
+    // 曲ごとに有無を調べず、参照先のフォルダを一度ずつ一覧する
+    for (final String source in {for (final path in paths) p.dirname(path)}) {
+      final Directory sourceDir = Directory(source);
+      if (!await sourceDir.exists()) continue;
+      final _PlaylistFiles files = await _listFolder(sourceDir);
+      for (final File song in files.songs) {
+        found[song.path] = song;
+      }
+      others.addAll(files._otherPaths);
+    }
+    return _PlaylistFiles(
+      [for (final String path in paths) ?found[path]],
+      others,
+      isSelection: true,
+    );
+  }
+
+  static Future<_PlaylistFiles> _listFolder(Directory playlistDir) async {
     final List<File> songs = [];
     final Set<String> others = {};
     await for (final FileSystemEntity entity in playlistDir.list(
@@ -463,10 +509,19 @@ class PlaylistManager {
 }
 
 class _PlaylistFiles {
-  const _PlaylistFiles(this.songs, this._otherPaths);
+  const _PlaylistFiles(
+    this.songs,
+    this._otherPaths, {
+    this.isSelection = false,
+  });
 
   final List<File> songs;
   final Set<String> _otherPaths;
+  final bool isSelection;
+
+  /// セレクトの曲が、もともと入っているプレイリスト名。セレクトでなければ null。
+  String? sourceOf(File songFile) =>
+      isSelection ? p.basename(p.dirname(songFile.path)) : null;
 
   String sidecarThumbnailOf(File songFile) {
     final String basePath = p.withoutExtension(songFile.path);
@@ -497,7 +552,11 @@ class LibrarySnapshot {
       _loading ??= _load().whenComplete(() => _loading = null);
 
   static Future<LibrarySnapshot> _load() async {
-    final List<String> names = await PlaylistsManager().getPlaylistNames();
+    final PlaylistsManager manager = PlaylistsManager();
+    final List<String> names = await manager.getPlaylistNames();
+    final List<bool> isSelection = await Future.wait(
+      names.map(manager.selections.isSelection),
+    );
     final List<List<Song>> songsPerPlaylist = await Future.wait(
       names.map((name) => PlaylistManager(name).getSongsWithoutMetadata()),
     );
@@ -507,7 +566,11 @@ class LibrarySnapshot {
     }
     return latest = LibrarySnapshot([
       for (int i = 0; i < names.length; i++)
-        Playlist(names[i], songsPerPlaylist[i].length),
+        Playlist(
+          names[i],
+          songsPerPlaylist[i].length,
+          isSelection: isSelection[i],
+        ),
     ], songsPerPlaylist);
   }
 

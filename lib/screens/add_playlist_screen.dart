@@ -4,6 +4,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:localyt_music/services/file_service.dart';
 import 'package:localyt_music/services/library_events.dart';
 import 'package:localyt_music/services/yt_dl_service.dart';
+import 'package:localyt_music/utils/playlist_name.dart';
 import 'package:localyt_music/widgets/network_warning.dart';
 
 class AddPlaylistScreen extends StatefulWidget {
@@ -73,21 +74,6 @@ class _AddPlaylistScreenState extends State<AddPlaylistScreen> {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  // Validate directory name (avoid invalid path characters)
-  String? _validatePlaylistName(String? value) {
-    if (value == null || value.trim().isEmpty) {
-      return 'プレイリスト名を入力してください';
-    }
-    final invalidChars = RegExp(r'[\\/:*?"<>|]');
-    if (invalidChars.hasMatch(value)) {
-      return '名前にこれらの文字は使用できません: \\ / : * ? " < > |';
-    }
-    if (value.length > 30) {
-      return '30文字以内にしてください';
-    }
-    return null;
   }
 
   // Basic URL validation (checking for youtube link)
@@ -193,7 +179,7 @@ class _AddPlaylistScreenState extends State<AddPlaylistScreen> {
                     hintText: '勉強用',
                     prefixIcon: Icon(Symbols.folder_rounded),
                   ),
-                  validator: _validatePlaylistName,
+                  validator: validatePlaylistName,
                 ),
                 const SizedBox(height: 20),
 
