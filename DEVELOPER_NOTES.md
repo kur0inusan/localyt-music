@@ -129,7 +129,7 @@ Upon successful conversion, both the original video and thumbnail files are dele
 - **applicationId / namespace**: `com.kuroinusan.localyt_music` (Kotlinパッケージも同名)。
 - **署名**: `android/key.properties` (git管理外) がkeystoreを指す。keystore本体は `C:/Users/shinj/keystores/localyt_music_upload.jks`。**このファイルとパスワードを失うと同じ署名で更新できなくなるため必ずバックアップすること。** `key.properties` が無い環境ではdebug署名にフォールバックする。
 - **ProGuard/R8**: `android/app/proguard-rules.pro` 必須。特に `org.apache.commons.compress` のkeepが無いと、yt-dlp初期化(ZipUtils.unzip)で `is not a concrete class` の起動時クラッシュが発生する (releaseビルドのみ)。
-- **ビルド**: `flutter build apk --release` → `build/app/outputs/flutter-apk/app-release.apk` (約130MB、ffmpeg/pythonネイティブライブラリ込み)。
+- **ビルド**: `flutter build apk --release --no-tree-shake-icons` → `build/app/outputs/flutter-apk/app-release.apk` (約130MB、ffmpeg/pythonネイティブライブラリ込み)。
 - **権限**: 通知(Android 13+)とストレージ(Android 12以下)の実行時権限は `MainActivity.onCreate` で要求。
 
 ## 7. Guidelines for Future LLM Developers

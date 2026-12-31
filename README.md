@@ -9,6 +9,7 @@ Flutter（Dart）によるUIと、ネイティブAndroid（Kotlin）によるYou
 - FFmpegによる動画ファイルからMP3への変換
 - just_audio によるバックグラウンド再生対応の音楽プレイヤー
 - プレイリストのローカル管理（保存・一覧表示）
+- 端末の音量の段階より細かい音量調整（0.5 dB刻み）
 
 ## 構成
 - 主な依存ライブラリ
@@ -29,6 +30,20 @@ flutter analyze
 flutter run
 flutter run --release
 ```
+
+## 端末のアプリを更新する（再生履歴を残す）
+
+再生履歴や設定はアプリ専用領域にあり、アンインストールすると消えます。更新は次の手順で上書きします。
+
+```bash
+flutter build apk --release --no-tree-shake-icons
+adb install -r build/app/outputs/flutter-apk/app-release.apk
+```
+
+- `--no-tree-shake-icons` は必ず付けてください。付けないと、使っていないアイコンを削る処理で Material Symbols のフォントが壊れ、再生ボタンなど一部のアイコンが表示されません（APKは約16MB大きくなります）。
+- `flutter install` は使わないでください。先にアプリをアンインストールするため、履歴が消えます。
+- `flutter run` は通常は上書きですが、インストールに失敗すると（署名が違う場合など）自動でアンインストールして入れ直すため、履歴が消えます。`adb install -r` なら失敗して止まるだけで、履歴は残ります。
+- 上書きするには、毎回同じ鍵で署名する必要があります。`android/key.properties` が無いPCでは、そのPCの `~/.android/debug.keystore` で署名されます。複数のPCでビルドする場合は、同じ鍵を使ってください。鍵は必ずバックアップし、git には入れないでください。
 
 ## テスト
 
