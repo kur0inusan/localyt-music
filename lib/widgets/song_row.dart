@@ -12,14 +12,14 @@ class SongRow extends StatelessWidget {
   const SongRow({
     super.key,
     required this.song,
-    required this.onTap,
+    this.onTap,
     this.playing = false,
     this.trailing,
     this.onLongPress,
   });
 
   final Song song;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final bool playing;
   final Widget? trailing;

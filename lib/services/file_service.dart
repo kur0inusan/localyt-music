@@ -10,6 +10,7 @@ import 'package:localyt_music/models/song.dart';
 import 'package:localyt_music/models/playlist.dart';
 import 'package:localyt_music/services/selection_playlists.dart';
 import 'package:localyt_music/services/song_metadata_cache.dart';
+import 'package:localyt_music/services/song_orders.dart';
 
 class PlaylistsManager {
   static const String storagePath =
@@ -21,6 +22,9 @@ class PlaylistsManager {
 
   /// 保存済みの曲から選んで作るプレイリスト。
   SelectionPlaylists get selections => SelectionPlaylists(root);
+
+  /// 手で並べた曲順。
+  SongOrders get songOrders => SongOrders(root);
 
   static const String playlistUrlFileName = 'playlist_url.txt';
   static const String playlistOrderFileName = '.playlist_order.json';
@@ -324,7 +328,27 @@ class PlaylistManager {
   static List<Song>? cachedSongs(String playlistName) =>
       _songsCache[playlistName];
 
-  static void forgetAllCachedSongs() => _songsCache.clear();
+  /// 最後に読んだ、手で並べた曲順。曲と一緒にすぐ表示するため。
+  static final Map<String, SongOrder> _orderCache = {};
+
+  static SongOrder? cachedOrder(String playlistName) =>
+      _orderCache[playlistName];
+
+  static Future<SongOrder> loadOrder(String playlistName) async =>
+      _orderCache[playlistName] = await PlaylistsManager().songOrders.load(
+        playlistName,
+      );
+
+  /// 保存に失敗しても、アプリを閉じるまではこの順で表示する。
+  static Future<void> saveOrder(String playlistName, SongOrder order) {
+    _orderCache[playlistName] = order;
+    return PlaylistsManager().songOrders.save(playlistName, order);
+  }
+
+  static void forgetAllCachedSongs() {
+    _songsCache.clear();
+    _orderCache.clear();
+  }
 
   String playlistName;
 

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:io';
 
+import 'package:localyt_music/utils/json_file.dart';
 import 'package:path/path.dart' as p;
 
 /// 保存済みの曲から選んで作るプレイリスト(セレクト)の、参照先の一覧を読み書きする。
@@ -57,30 +58,12 @@ class SelectionPlaylists {
     }
   }
 
-  Future<void> save(String playlistName, List<String> paths) async {
-    final File file = _file(playlistName);
-    final File temp = File('${file.path}.tmp');
-    try {
-      // 書き込みの途中で壊れないよう、一時ファイルに書いてから置き換える
-      await temp.writeAsString(
-        jsonEncode({
-          'songs': [
-            for (final String path in paths.toSet())
-              p.relative(path, from: root),
-          ],
-        }),
-        flush: true,
-      );
-      await temp.rename(file.path);
-    } catch (_) {
-      try {
-        if (await temp.exists()) await temp.delete();
-      } on FileSystemException {
-        // 消せなくても、元の失敗を伝える
-      }
-      rethrow;
-    }
-  }
+  Future<void> save(String playlistName, List<String> paths) =>
+      writeJsonFile(_file(playlistName), {
+        'songs': [
+          for (final String path in paths.toSet()) p.relative(path, from: root),
+        ],
+      });
 
   /// 参照元のプレイリストの名前が変わったとき、全セレクトの参照先を直す。
   Future<void> replaceSource(String oldName, String newName) async {

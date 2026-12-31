@@ -7,9 +7,11 @@ import 'package:localyt_music/models/song.dart';
 import 'package:localyt_music/screens/playlist_edit_screen.dart';
 import 'package:localyt_music/screens/selection_edit_screen.dart';
 import 'package:localyt_music/screens/song_player_screen.dart';
+import 'package:localyt_music/screens/song_reorder_screen.dart';
 import 'package:localyt_music/services/audio_player_service.dart';
 import 'package:localyt_music/services/file_service.dart';
 import 'package:localyt_music/services/library_events.dart';
+import 'package:localyt_music/services/song_orders.dart';
 import 'package:localyt_music/services/yt_dl_service.dart';
 import 'package:localyt_music/theme/app_palette.dart';
 import 'package:localyt_music/utils/format.dart';
@@ -57,6 +59,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
 
   List<Song> _playlistSongs = [];
   SongSortOrder _sortOrder = _lastSortOrder ?? SongSortOrder.title;
+
+  /// 手で並べた曲順。使うと決めたプレイリストだけ、共通の並び順より優先する。
+  SongOrder _customOrder = const SongOrder();
   bool _isLoading = true;
 
   /// 読み込みが長引いたときだけ回転を出す(すぐ終わるときにちらつかせない)。
@@ -73,8 +78,12 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     super.initState();
     // 前に開いたことがあれば、その曲一覧をすぐに出してから読み直す
     final List<Song>? cached = PlaylistManager.cachedSongs(widget.playlistName);
-    if (cached != null && _lastSortOrder != null) {
-      _playlistSongs = _sortSongs(cached, _sortOrder);
+    final SongOrder? cachedOrder = PlaylistManager.cachedOrder(
+      widget.playlistName,
+    );
+    if (cached != null && cachedOrder != null && _lastSortOrder != null) {
+      _customOrder = cachedOrder;
+      _playlistSongs = _arrange(cached);
       _isLoading = false;
     } else {
       Future.delayed(const Duration(milliseconds: 300), () {
@@ -102,8 +111,12 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     List<Song> playlistSongs = await playlistManager.getPlaylistSongs(
       widget.playlistName,
     );
+    final SongOrder customOrder = await PlaylistManager.loadOrder(
+      widget.playlistName,
+    );
     if (!mounted) return;
-    final List<Song> sorted = _sortSongs(playlistSongs, _sortOrder);
+    _customOrder = customOrder;
+    final List<Song> sorted = _arrange(playlistSongs);
     // 前に開いたときの一覧を出していて中身が変わっていなければ、作り直さない
     if (!_isLoading && _sameSongs(sorted, _playlistSongs)) return;
     setState(() {
@@ -130,14 +143,60 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   }
 
   Future<void> _changeSortOrder(SongSortOrder order) async {
-    if (order == _sortOrder) return;
+    if (!_customOrder.active && order == _sortOrder) return;
+    final bool wasCustom = _customOrder.active;
     setState(() {
       _sortOrder = _lastSortOrder = order;
-      _playlistSongs = _sortSongs(_playlistSongs, order);
+      _customOrder = SongOrder(paths: _customOrder.paths);
+      _playlistSongs = _arrange(_playlistSongs);
     });
+    if (wasCustom) await _saveCustomOrder();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kSongSortOrder, order.name);
   }
+
+  /// 手で並べた順に切り替える。まだ並べていなければ、並べる画面を開く。
+  Future<void> _useCustomOrder() async {
+    if (_customOrder.active) return;
+    if (_customOrder.paths.isEmpty) return _reorderSongs();
+    setState(() {
+      _customOrder = SongOrder(active: true, paths: _customOrder.paths);
+      _playlistSongs = _arrange(_playlistSongs);
+    });
+    await _saveCustomOrder();
+  }
+
+  /// 今の表示順から始めて、曲を手で並べ替える。
+  Future<void> _reorderSongs() async {
+    final List<Song>? songs = await Navigator.of(context, rootNavigator: true)
+        .push<List<Song>>(
+          MaterialPageRoute(
+            builder: (context) => SongReorderScreen(songs: _playlistSongs),
+          ),
+        );
+    if (songs == null || !mounted) return;
+    setState(() {
+      _customOrder = SongOrder(
+        active: true,
+        paths: [for (final Song song in songs) song.path],
+      );
+      _playlistSongs = songs;
+    });
+    await _saveCustomOrder();
+  }
+
+  Future<void> _saveCustomOrder() async {
+    try {
+      await PlaylistManager.saveOrder(widget.playlistName, _customOrder);
+    } catch (e) {
+      _showSnackBar('曲順の保存に失敗しました: $e');
+    }
+  }
+
+  List<Song> _arrange(List<Song> songs) => _customOrder.active
+      // 並べた後に増えた曲は、追加された順で末尾に置く
+      ? _customOrder.apply(_sortSongs(songs, SongSortOrder.oldest))
+      : _sortSongs(songs, _sortOrder);
 
   static List<Song> _sortSongs(List<Song> songs, SongSortOrder order) {
     final DateTime unknown = DateTime.fromMillisecondsSinceEpoch(0);
@@ -271,6 +330,10 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   void _onMenuSelected(Object value) {
     if (value is SongSortOrder) {
       _changeSortOrder(value);
+    } else if (value == 'custom') {
+      _useCustomOrder();
+    } else if (value == 'reorder') {
+      _reorderSongs();
     } else if (value == 'edit') {
       _openEdit();
     }
@@ -366,10 +429,21 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                 for (final SongSortOrder order in SongSortOrder.values)
                   CheckedPopupMenuItem<Object>(
                     value: order,
-                    checked: order == _sortOrder,
+                    checked: !_customOrder.active && order == _sortOrder,
                     child: Text(order.label),
                   ),
+                CheckedPopupMenuItem<Object>(
+                  value: 'custom',
+                  enabled: _playlistSongs.isNotEmpty,
+                  checked: _customOrder.active,
+                  child: Text(widget.isSelection ? '選んだ順' : '自分で並べた順'),
+                ),
                 const PopupMenuDivider(),
+                PopupMenuItem<Object>(
+                  value: 'reorder',
+                  enabled: _playlistSongs.length > 1,
+                  child: const Text('曲を並べ替える'),
+                ),
                 const PopupMenuItem<Object>(
                   value: 'edit',
                   child: Text('プレイリストを編集'),
