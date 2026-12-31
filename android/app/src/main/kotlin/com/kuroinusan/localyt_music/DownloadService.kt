@@ -1,5 +1,6 @@
 package com.kuroinusan.localyt_music
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,12 +8,15 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.os.Build
+import android.os.Environment
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
 import com.yausername.youtubedl_android.YoutubeDL
@@ -34,6 +38,9 @@ class DownloadService : Service() {
         private const val COMPLETE_NOTIFICATION_ID = 2002
         private const val PLAYLIST_URL_FILE_NAME = "playlist_url.txt"
         private const val ARCHIVE_FILE_NAME = "downloaded.txt"
+
+        /// 原因が分からない失敗を容量不足とみなす、残り容量の目安。
+        private const val LOW_SPACE_BYTES = 50L * 1024 * 1024
 
         const val EXTRA_URL = "url"
         const val EXTRA_PATH = "path"
@@ -74,12 +81,11 @@ class DownloadService : Service() {
                 runDownload(url, path, jobId, isUpdate)
             } catch (e: Exception) {
                 Log.e(TAG, "Playlist download failed", e)
-                MainActivity.emitError(
-                    jobId,
-                    path,
-                    e.message ?: "Playlist download failed"
+                val error = e as? DownloadFailedException ?: DownloadFailedException(
+                    failureOf(e), e.message ?: "Playlist download failed", cause = e
                 )
-                showCompletionNotification(path, success = false)
+                MainActivity.emitError(jobId, path, error)
+                showCompletionNotification(path, error)
             } finally {
                 isRunning = false
                 stopForegroundCompat()
@@ -96,12 +102,29 @@ class DownloadService : Service() {
         // SharedPreferences はアプリ側のデータなので、再インストール等で失われる
         // 可能性がある。ダウンロード先にもURLを保存し、音楽ファイルと一緒に
         // 外部ストレージへ残しておく。
-        savePlaylistUrl(url, path)
-
-        val entries = getPlaylistEntries(url)
-        if (entries.isEmpty()) {
-            throw IllegalStateException("No videos were found in the playlist")
+        val playlistDir = File(playlistBaseDir(), path)
+        val isNewDir = !playlistDir.exists()
+        val entries = try {
+            savePlaylistUrl(url, path)
+            getPlaylistEntries(url).ifEmpty {
+                throw DownloadFailedException(
+                    DownloadFailure.NOT_FOUND, "No videos were found in the playlist"
+                )
+            }
+        } catch (e: Exception) {
+            // 1曲も始まっていないのにフォルダが残ると、空のプレイリストが一覧に出て、
+            // 同じ名前での追加し直しもできなくなる。
+            if (isNewDir) {
+                File(playlistDir, PLAYLIST_URL_FILE_NAME).delete()
+                playlistDir.delete()
+            }
+            throw e
         }
+
+        val failures = mutableListOf<Pair<DownloadFailure, String>>()
+        // 前回変換できなかった曲は、取得済みの記録を読む前に片付ける。
+        if (isUpdate) failures.addAll(retryUnconverted(playlistDir, path))
+        val leftoverCount = failures.size
 
         // 更新時は downloaded.txt に記録済みの曲を yt-dlp を起動する前に除外する。
         // プレイリストを丸ごと1回のyt-dlpに渡すと、削除・非公開動画が1本でも
@@ -115,13 +138,12 @@ class DownloadService : Service() {
         }
         updateProgressNotification(path, 0, playlistURLs.size)
 
-        var failureCount = 0
         playlistURLs.forEachIndexed { index, playlistURL ->
             try {
                 downloadSingleYT(playlistURL, path)
             } catch (e: Exception) {
                 Log.e(TAG, "Skipping video that failed to download: $playlistURL", e)
-                failureCount++
+                failures.add(failureOf(e) to e.message.orEmpty())
             }
             val completed = index + 1
             val progress = (completed.toDouble() / playlistURLs.size) * 100
@@ -129,18 +151,57 @@ class DownloadService : Service() {
             updateProgressNotification(path, completed, playlistURLs.size)
         }
 
-        if (failureCount > 0) {
-            throw IllegalStateException("$failureCount video(s) failed to download")
+        if (failures.isNotEmpty()) {
+            val counts = failures.groupingBy { it.first }.eachCount()
+            val main = counts.keys.sorted().maxByOrNull { counts.getValue(it) }!!
+            throw DownloadFailedException(
+                main,
+                failures.first { it.first == main }.second,
+                total = playlistURLs.size + leftoverCount,
+                counts = counts
+            )
         }
         MainActivity.emitCompleted(jobId, path)
-        showCompletionNotification(path, success = true)
+        showCompletionNotification(path, error = null)
+    }
+
+    /// 文言から原因が分からないときは、残り容量も見て判断する。
+    private fun failureOf(error: Throwable): DownloadFailure {
+        val failure = DownloadFailure.of(error)
+        return if (failure == DownloadFailure.PROCESSING && isStorageLow()) {
+            DownloadFailure.STORAGE_FULL
+        } else {
+            failure
+        }
+    }
+
+    private fun isStorageLow(): Boolean =
+        Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED &&
+            Environment.getExternalStorageDirectory().usableSpace < LOW_SPACE_BYTES
+
+    private fun hasStorageAccess(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                this, Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+
+    /// mkdirs は失敗の理由を返さないため、端末の状態から原因を決める。
+    private fun ensurePlaylistDir(playlistDir: File) {
+        if (playlistDir.exists() || playlistDir.mkdirs()) return
+        val failure = when {
+            isStorageLow() -> DownloadFailure.STORAGE_FULL
+            !hasStorageAccess() -> DownloadFailure.STORAGE_PERMISSION
+            else -> DownloadFailure.PROCESSING
+        }
+        throw DownloadFailedException(failure, "Failed to create playlist directory")
     }
 
     private fun savePlaylistUrl(url: String, path: String) {
         val playlistDir = File(playlistBaseDir(), path)
-        if (!playlistDir.exists() && !playlistDir.mkdirs()) {
-            throw IllegalStateException("Failed to create playlist directory")
-        }
+        ensurePlaylistDir(playlistDir)
         File(playlistDir, PLAYLIST_URL_FILE_NAME).writeText("$url\n")
     }
 
@@ -224,11 +285,19 @@ class DownloadService : Service() {
         manager.notify(PROGRESS_NOTIFICATION_ID, buildProgressNotification(path, completed, total))
     }
 
-    private fun showCompletionNotification(path: String, success: Boolean) {
+    private fun showCompletionNotification(path: String, error: DownloadFailedException?) {
         ensureChannel()
+        val success = error == null
+        val text = when {
+            error == null -> "ダウンロードが完了しました"
+            error.counts.isNotEmpty() ->
+                "${error.total}曲中${error.counts.values.sum()}曲を保存できませんでした: ${error.failure.label}"
+            else -> "ダウンロードに失敗しました: ${error.failure.label}"
+        }
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(path)
-            .setContentText(if (success) "ダウンロードが完了しました" else "ダウンロードに失敗しました")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setSmallIcon(
                 if (success) android.R.drawable.stat_sys_download_done
                 else android.R.drawable.stat_notify_error
@@ -321,9 +390,9 @@ class DownloadService : Service() {
 
     private fun downloadSingleYT(url: String, path: String) {
         val playlistDir = File(playlistBaseDir(), path)
-        if (!playlistDir.exists() && !playlistDir.mkdirs()) {
-            throw IllegalStateException("Failed to create playlist directory")
-        }
+        ensurePlaylistDir(playlistDir)
+        // 前から残っている変換待ちのファイルは、この曲の成否に含めない
+        val leftovers = DownloadFiles.unconverted(playlistDir).toSet()
 
         try {
             val audioOnlyRequest = buildMediaDownloadRequest(
@@ -355,7 +424,49 @@ class DownloadService : Service() {
             }
         }
 
-        convertDownloadedFiles(playlistDir, path)
+        DownloadFiles.unconverted(playlistDir)
+            .filter { it !in leftovers }
+            .forEach { convertDownloadedFile(it, playlistDir, path) }
+    }
+
+    /// 前回ダウンロードだけ終わって変換できなかった曲を変換し直す。
+    /// 返すのは今回も変換できず、ファイルを残した曲の失敗。取得済みの記録から
+    /// 消した曲は、このあと通常のダウンロードで取り直すので含めない。
+    private fun retryUnconverted(
+        playlistDir: File,
+        path: String
+    ): List<Pair<DownloadFailure, String>> =
+        DownloadFiles.unconverted(playlistDir)
+            // yt-dlp が置いたものだけを対象にし、利用者が入れたファイルには触れない
+            .filter { DownloadFiles.infoFileOf(it).exists() }
+            .mapNotNull { file ->
+                try {
+                    convertDownloadedFile(file, playlistDir, path)
+                    null
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to convert leftover file: ${file.name}", e)
+                    if (file.exists()) failureOf(e) to e.message.orEmpty() else null
+                }
+            }
+
+    /// 変換できなかった曲を、次の更新でやり直せる状態にする。
+    private fun prepareConversionRetry(
+        originalFile: File,
+        thumbnailFile: File?,
+        infoJson: org.json.JSONObject?,
+        failure: DownloadFailure
+    ) {
+        // 容量や権限の問題なら音声は無事なので、残しておいて変換だけやり直す
+        if (failure != DownloadFailure.PROCESSING) return
+        // ファイルが壊れている可能性があるので、記録を消してダウンロードからやり直す
+        val id = infoJson?.optString("id").orEmpty()
+        val extractor = infoJson?.optString("extractor_key").orEmpty().lowercase()
+        if (id.isBlank() || extractor.isBlank()) return
+        val archive = File(originalFile.parentFile, ARCHIVE_FILE_NAME)
+        if (!DownloadFiles.removeFromArchive(archive, "$extractor $id")) return
+        thumbnailFile?.delete()
+        DownloadFiles.infoFileOf(originalFile).delete()
+        originalFile.delete()
     }
 
     private fun buildMediaDownloadRequest(
@@ -386,83 +497,87 @@ class DownloadService : Service() {
         return request
     }
 
-    private fun convertDownloadedFiles(playlistDir: File, path: String) {
+    private fun convertDownloadedFile(originalFile: File, playlistDir: File, path: String) {
+        val thumbnailFile = findThumbnailFile(playlistDir, originalFile.nameWithoutExtension)
 
-        val downloadedFiles = playlistDir.listFiles { file ->
-            val ext = file.extension.lowercase()
-            ext != "txt" && ext != "mp3" && ext != "jpg" && ext != "png" && ext != "webp" && ext != "json"
-        }
-
-        downloadedFiles?.forEach { originalFile ->
-            val thumbnailFile = findThumbnailFile(playlistDir, originalFile.nameWithoutExtension)
-
-            val mp3File = File(playlistDir, "${originalFile.nameWithoutExtension}.mp3")
-            val infoFile = File(playlistDir, "${originalFile.nameWithoutExtension}.info.json")
-            val infoJson = if (infoFile.exists()) {
+        val mp3File = File(playlistDir, "${originalFile.nameWithoutExtension}.mp3")
+        val infoFile = DownloadFiles.infoFileOf(originalFile)
+        val infoJson = if (infoFile.exists()) {
+            try {
                 org.json.JSONObject(infoFile.readText())
-            } else {
+            } catch (e: org.json.JSONException) {
+                Log.w(TAG, "Broken info file: ${infoFile.name}", e)
                 null
             }
-            val title = infoJson?.optString("title").orEmpty()
-            val artist = infoJson?.optString("artist").orEmpty()
-                .ifBlank { infoJson?.optString("uploader").orEmpty() }
-                .ifBlank { infoJson?.optString("channel").orEmpty() }
+        } else {
+            null
+        }
+        val title = infoJson?.optString("title").orEmpty()
+        val artist = infoJson?.optString("artist").orEmpty()
+            .ifBlank { infoJson?.optString("uploader").orEmpty() }
+            .ifBlank { infoJson?.optString("channel").orEmpty() }
 
-            // 文字列連結ではなく引数配列で渡すことで、曲タイトル等に含まれる
-            // 引用符・空白による引数インジェクションを構造的に防ぐ
-            val args = mutableListOf("-i", originalFile.absolutePath)
-            if (thumbnailFile != null) {
-                args.addAll(listOf("-i", thumbnailFile.absolutePath))
-            }
-            args.add("-y")
-            args.addAll(listOf("-map", "0:a:0"))
-            if (thumbnailFile != null) {
-                args.addAll(listOf("-map", "1:v:0"))
-            } else {
-                args.add("-vn")
-            }
-            args.addAll(listOf("-c:a", "libmp3lame", "-b:a", "320k"))
-            if (thumbnailFile != null) {
-                args.addAll(listOf("-c:v", "mjpeg"))
-                args.addAll(listOf("-disposition:v", "attached_pic"))
-                args.addAll(listOf("-metadata:s:v", "title=Album cover"))
-                args.addAll(listOf("-metadata:s:v", "comment=Cover (front)"))
-            }
-            args.addAll(listOf("-id3v2_version", "3", "-write_id3v1", "1"))
-            if (title.isNotBlank()) {
-                args.addAll(listOf("-metadata", "title=$title"))
-            }
-            if (artist.isNotBlank()) {
-                args.addAll(listOf("-metadata", "artist=$artist"))
-            }
-            args.addAll(listOf("-metadata", "album=$path"))
-            args.add(mp3File.absolutePath)
+        // 文字列連結ではなく引数配列で渡すことで、曲タイトル等に含まれる
+        // 引用符・空白による引数インジェクションを構造的に防ぐ
+        val args = mutableListOf("-i", originalFile.absolutePath)
+        if (thumbnailFile != null) {
+            args.addAll(listOf("-i", thumbnailFile.absolutePath))
+        }
+        args.add("-y")
+        args.addAll(listOf("-map", "0:a:0"))
+        if (thumbnailFile != null) {
+            args.addAll(listOf("-map", "1:v:0"))
+        } else {
+            args.add("-vn")
+        }
+        args.addAll(listOf("-c:a", "libmp3lame", "-b:a", "320k"))
+        if (thumbnailFile != null) {
+            args.addAll(listOf("-c:v", "mjpeg"))
+            args.addAll(listOf("-disposition:v", "attached_pic"))
+            args.addAll(listOf("-metadata:s:v", "title=Album cover"))
+            args.addAll(listOf("-metadata:s:v", "comment=Cover (front)"))
+        }
+        args.addAll(listOf("-id3v2_version", "3", "-write_id3v1", "1"))
+        if (title.isNotBlank()) {
+            args.addAll(listOf("-metadata", "title=$title"))
+        }
+        if (artist.isNotBlank()) {
+            args.addAll(listOf("-metadata", "artist=$artist"))
+        }
+        args.addAll(listOf("-metadata", "album=$path"))
+        args.add(mp3File.absolutePath)
 
-            Log.d(TAG, "Starting FFmpeg-kit conversion: ${originalFile.name}")
+        Log.d(TAG, "Starting FFmpeg-kit conversion: ${originalFile.name}")
 
-            val session = FFmpegKit.executeWithArguments(args.toTypedArray())
+        val session = FFmpegKit.executeWithArguments(args.toTypedArray())
 
-            if (ReturnCode.isSuccess(session.returnCode)) {
-                originalFile.delete()
-                if (thumbnailFile != null && hasEmbeddedPicture(mp3File)) {
-                    thumbnailFile.delete()
-                } else if (thumbnailFile != null) {
-                    Log.e(TAG, "Thumbnail was not embedded; keeping sidecar file: ${thumbnailFile.name}")
-                }
-                if (infoFile.exists()) {
-                    infoFile.delete()
-                }
-                MediaScannerConnection.scanFile(
-                    applicationContext,
-                    arrayOf(mp3File.absolutePath),
-                    arrayOf("audio/mpeg"),
-                    null
-                )
-                Log.d(TAG, "Conversion successful, deleted original: ${originalFile.name}")
-            } else {
-                Log.e(TAG, "FFmpeg-kit conversion failed: ${session.returnCode}")
-                throw IllegalStateException("Failed to convert ${originalFile.name} to MP3")
+        if (ReturnCode.isSuccess(session.returnCode)) {
+            originalFile.delete()
+            if (thumbnailFile != null && hasEmbeddedPicture(mp3File)) {
+                thumbnailFile.delete()
+            } else if (thumbnailFile != null) {
+                Log.e(TAG, "Thumbnail was not embedded; keeping sidecar file: ${thumbnailFile.name}")
             }
+            if (infoFile.exists()) {
+                infoFile.delete()
+            }
+            MediaScannerConnection.scanFile(
+                applicationContext,
+                arrayOf(mp3File.absolutePath),
+                arrayOf("audio/mpeg"),
+                null
+            )
+            Log.d(TAG, "Conversion successful, deleted original: ${originalFile.name}")
+        } else {
+            Log.e(TAG, "FFmpeg-kit conversion failed: ${session.returnCode}")
+            val failure = DownloadFailure.storageCauseOf(session.output.orEmpty())
+                ?: if (isStorageLow()) DownloadFailure.STORAGE_FULL else DownloadFailure.PROCESSING
+            // 書きかけのMP3が曲として一覧に出ないようにする
+            mp3File.delete()
+            prepareConversionRetry(originalFile, thumbnailFile, infoJson, failure)
+            throw DownloadFailedException(
+                failure, "Failed to convert ${originalFile.name} to MP3"
+            )
         }
     }
 

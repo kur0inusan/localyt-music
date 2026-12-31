@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:localyt_music/services/download_exception.dart';
 import 'package:localyt_music/services/file_service.dart';
 import 'package:localyt_music/services/library_events.dart';
 import 'package:localyt_music/services/yt_dl_service.dart';
@@ -22,6 +23,7 @@ class _AddPlaylistScreenState extends State<AddPlaylistScreen> {
   double _progress = 0.0;
   bool _isDownloading = false;
   String _statusText = 'Ready';
+  DownloadException? _error;
   StreamSubscription? _progressSubscription;
 
   @override
@@ -31,15 +33,8 @@ class _AddPlaylistScreenState extends State<AddPlaylistScreen> {
     _progressSubscription = YTDLService.progressStream.listen(
       (progress) {
         if (!mounted) return;
-        // ネイティブ側はエラー時に負の値(-1.0)を送ってくる
-        if (progress < 0) {
-          setState(() {
-            _isDownloading = false;
-            _statusText = 'ダウンロードに失敗しました';
-          });
-          _showSnackBar('ダウンロード中にエラーが発生しました');
-          return;
-        }
+        // エラー(負の値)は、原因と一緒に startDownload の例外で受け取る
+        if (progress < 0) return;
         setState(() {
           _progress = progress;
           if (progress >= 100.0) {
@@ -117,6 +112,7 @@ class _AddPlaylistScreenState extends State<AddPlaylistScreen> {
 
     setState(() {
       _isDownloading = true;
+      _error = null;
       _progress = 0.0;
       _statusText = 'ダウンロードを開始します...';
     });
@@ -135,14 +131,22 @@ class _AddPlaylistScreenState extends State<AddPlaylistScreen> {
       if (mounted) {
         setState(() {
           _isDownloading = false;
-          _statusText = 'ダウンロードの開始に失敗しました';
+          _progress = 0.0;
+          _error = e is DownloadException
+              ? e
+              : DownloadException(
+                  DownloadFailureReason.processing,
+                  rawMessage: '$e',
+                );
         });
-        _showSnackBar('Download error: $e');
       }
       // サービス開始前の失敗なら保存情報を取り消す。ダウンロード途中で
       // フォルダが作られている場合は、再試行できるようURLを残しておく。
       if (!await _playlistManager.playlistExists(playlistName)) {
         await _playlistManager.deletePlaylistURL(playlistName);
+      } else {
+        // 一部の曲は保存できているので、ホームとライブラリに反映する
+        LibraryEvents.instance.notifyChanged();
       }
     }
   }
@@ -206,6 +210,11 @@ class _AddPlaylistScreenState extends State<AddPlaylistScreen> {
                   const SizedBox(height: 20),
                 ],
 
+                if (_error case final DownloadException error) ...[
+                  _DownloadErrorCard(error: error),
+                  const SizedBox(height: 20),
+                ],
+
                 FilledButton.icon(
                   onPressed: _isDownloading ? null : _startDownloadAndSave,
                   icon: _isDownloading
@@ -220,6 +229,45 @@ class _AddPlaylistScreenState extends State<AddPlaylistScreen> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 失敗の原因と対処。読み終える前に消えないよう、スナックバーではなく画面に出す。
+class _DownloadErrorCard extends StatelessWidget {
+  const _DownloadErrorCard({required this.error});
+
+  final DownloadException error;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: colors.errorContainer,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              error.title,
+              style: TextStyle(
+                color: colors.onErrorContainer,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              error.detail,
+              style: TextStyle(color: colors.onErrorContainer, fontSize: 13),
+            ),
+          ],
         ),
       ),
     );

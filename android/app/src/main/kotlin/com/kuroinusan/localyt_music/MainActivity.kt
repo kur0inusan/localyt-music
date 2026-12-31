@@ -48,7 +48,7 @@ class MainActivity : AudioServiceActivity() {
             jobId: String,
             path: String,
             progress: Double? = null,
-            message: String? = null
+            extras: Map<String, Any> = emptyMap()
         ) {
             val event = mutableMapOf<String, Any>(
                 "type" to type,
@@ -56,7 +56,7 @@ class MainActivity : AudioServiceActivity() {
                 "path" to path
             )
             progress?.let { event["progress"] = it }
-            message?.let { event["message"] = it }
+            event.putAll(extras)
             mainHandler.post {
                 progressSink?.success(event)
             }
@@ -70,8 +70,16 @@ class MainActivity : AudioServiceActivity() {
             emitDownloadEvent("completed", jobId, path, progress = 100.0)
         }
 
-        fun emitError(jobId: String, path: String, message: String) {
-            emitDownloadEvent("error", jobId, path, message = message)
+        fun emitError(jobId: String, path: String, error: DownloadFailedException) {
+            emitDownloadEvent(
+                "error", jobId, path,
+                extras = mapOf(
+                    "reason" to error.failure.code,
+                    "message" to error.message.orEmpty(),
+                    "total" to error.total,
+                    "counts" to error.counts.mapKeys { it.key.code }
+                )
+            )
         }
     }
 

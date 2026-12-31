@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:developer' as developer;
 
 import 'package:flutter/services.dart';
+import 'package:localyt_music/services/download_exception.dart';
 
 enum DownloadEventType { progress, completed, error }
 
@@ -11,14 +12,14 @@ class DownloadEvent {
     required this.jobId,
     required this.path,
     this.progress,
-    this.message,
+    this.error,
   });
 
   final DownloadEventType type;
   final String jobId;
   final String path;
   final double? progress;
-  final String? message;
+  final DownloadException? error;
 
   factory DownloadEvent.fromPlatform(Object? value) {
     if (value is! Map) {
@@ -36,7 +37,7 @@ class DownloadEvent {
       jobId: event['jobId']?.toString() ?? '',
       path: event['path']?.toString() ?? '',
       progress: (event['progress'] as num?)?.toDouble(),
-      message: event['message']?.toString(),
+      error: type == 'error' ? DownloadException.fromEvent(event) : null,
     );
   }
 }
@@ -96,7 +97,7 @@ class YTDLService {
     bool isUpdate = false,
   }) async {
     if (!_isYoutubePlaylist(url)) {
-      throw Exception('Invalid YouTube URL');
+      throw const DownloadException(DownloadFailureReason.invalidUrl);
     }
 
     final String jobId =
@@ -116,7 +117,10 @@ class YTDLService {
               case DownloadEventType.error:
                 if (!completion.isCompleted) {
                   completion.completeError(
-                    Exception(event.message ?? 'Download failed'),
+                    event.error ??
+                        const DownloadException(
+                          DownloadFailureReason.processing,
+                        ),
                   );
                 }
                 break;
@@ -143,7 +147,10 @@ class YTDLService {
         error: e,
         stackTrace: stackTrace,
       );
-      rethrow;
+      throw DownloadException(
+        DownloadFailureReason.fromCode(e.code),
+        rawMessage: e.message ?? '',
+      );
     } finally {
       await subscription.cancel();
     }
